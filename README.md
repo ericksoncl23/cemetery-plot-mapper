@@ -120,13 +120,30 @@ npm run db:push
 npm run db:seed
 ```
 
-> **Tip:** `npm run db:seed` loads a generic **Sample Memorial Cemetery** (`Sections A–D` and `Community Mausoleum`) so you can explore every feature right away. Once signed into `/adminpanel`, open **Config (`/adminpanel/settings`)** to move the map to your real cemetery and click **Sections → Clear All Sections & Plots** to start mapping on a clean canvas.
+> **Tip:** `npm run db:seed` loads a generic **Sample Memorial Cemetery** (`Sections A–D` and `Community Mausoleum`) so you can explore every feature right away.
+>
+> **Warning:** the seed script uses a forced reset. It deletes existing cemeteries, sections, plots, deeds, and interments before loading the demo data. Do not run it against a database you intend to keep.
+
+Once signed into `/adminpanel`, open **Config (`/adminpanel/settings`)** to move the map to your real cemetery and click **Sections → Clear All Sections & Plots** to start mapping on a clean canvas.
 
 ### 4. Start the Development Server
 
 ```bash
 npm run dev
 ```
+
+### Developer Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `npm run dev` | Start the Next.js development server |
+| `npm run build` | Create a production build |
+| `npm run start` | Serve an existing production build |
+| `npm run lint` | Run the configured ESLint checks |
+| `npm run db:push` | Sync `prisma/schema.prisma` to the configured SQLite database |
+| `npm run db:seed` | Force-reset the database and load the sample cemetery (destructive) |
+
+There is currently no repository-defined automated test script.
 
 ---
 
