@@ -1,0 +1,138 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Cemetery {
+  id            String    @id @default(cuid())
+  name          String
+  slug          String    @unique
+  description   String?
+  address       String?
+  city          String?
+  state         String?
+  zip           String?
+  hours         String?
+  phone         String?
+  email         String?
+  centerLat     Float
+  centerLng     Float
+  defaultZoom   Float     @default(19.0)
+  boundsSwLat   Float?
+  boundsSwLng   Float?
+  boundsNeLat   Float?
+  boundsNeLng   Float?
+  entranceLat   Float
+  entranceLng   Float
+  entranceLabel String?
+  entrancesJson String?
+  sections      Section[]
+  plots         Plot[]
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model Section {
+  id              String   @id @default(cuid())
+  cemeteryId      String
+  cemetery        Cemetery @relation(fields: [cemeteryId], references: [id], onDelete: Cascade)
+  name            String
+  code            String
+  color           String   @default("#10b981")
+  description     String?
+  boundaryGeoJson String
+  plots           Plot[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([cemeteryId, code])
+}
+
+model Plot {
+  id                String      @id @default(cuid())
+  cemeteryId        String
+  cemetery          Cemetery    @relation(fields: [cemeteryId], references: [id], onDelete: Cascade)
+  sectionId         String
+  section           Section     @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  plotNumber        String
+  rowLabel          String
+  lotNumber         String?
+  graveNumber       String
+  plotType          String      @default("STANDARD")
+  status            String      @default("AVAILABLE")
+  capacity          Int         @default(1)
+  price             Float       @default(2400)
+  widthFt           Float       @default(4.0)
+  lengthFt          Float       @default(8.5)
+  rotationDeg       Float       @default(0)
+  lat               Float
+  lng               Float
+  geometryGeoJson   String
+  monumentType      String?
+  headstonePhotoUrl String?
+  notes             String?
+  deeds             Deed[]
+  interments        Interment[]
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  @@unique([cemeteryId, plotNumber])
+  @@index([sectionId])
+  @@index([status])
+}
+
+model Deed {
+  id            String   @id @default(cuid())
+  plotId        String
+  plot          Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  deedNumber    String   @unique
+  ownerName     String
+  ownerEmail    String?
+  ownerPhone    String?
+  ownerAddress  String?
+  purchaseDate  String
+  purchasePrice Float
+  status        String   @default("ACTIVE")
+  notes         String?
+  createdAt     DateTime @default(now())
+}
+
+model Interment {
+  id            String   @id @default(cuid())
+  plotId        String
+  plot          Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  firstName     String
+  middleName    String?
+  lastName      String
+  maidenName    String?
+  suffix        String?
+  birthDate     String?
+  deathDate     String?
+  burialDate    String?
+  intermentType String   @default("FULL_BURIAL")
+  isVeteran     Boolean  @default(false)
+  veteranBranch String?
+  epitaph       String?
+  obituary      String?
+  funeralHome   String?
+  isPublic      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([lastName, firstName])
+  @@index([plotId])
+}
+
+model StaffUser {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  role         String   @default("ADMIN")
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
