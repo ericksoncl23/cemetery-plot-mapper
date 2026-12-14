@@ -84,13 +84,27 @@ function isValidLng(val: unknown): val is number {
 }
 
 function slugifyName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 80) || "cemetery"
-  );
+  const bounded = name.slice(0, 200).toLowerCase();
+  let slug = "";
+  let pendingHyphen = false;
+
+  for (let i = 0; i < bounded.length && slug.length < 80; i++) {
+    const code = bounded.charCodeAt(i);
+    const isAlphaNum =
+      (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (isAlphaNum) {
+      if (pendingHyphen && slug.length > 0) {
+        if (slug.length >= 79) break;
+        slug += "-";
+      }
+      slug += bounded[i];
+      pendingHyphen = false;
+    } else if (slug.length > 0) {
+      pendingHyphen = true;
+    }
+  }
+
+  return slug || "cemetery";
 }
 
 export async function PATCH(request: Request) {
