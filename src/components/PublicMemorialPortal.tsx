@@ -8,8 +8,6 @@ import {
   Camera,
   ChevronLeft,
   Compass,
-  ExternalLink,
-  LocateFixed,
   MapPin,
   Navigation,
   PanelLeftOpen,
@@ -19,10 +17,6 @@ import {
   X,
 } from "lucide-react";
 import CemeteryMap from "@/components/CemeteryMap";
-import {
-  buildExternalMapsUrl,
-  useLiveGps,
-} from "@/components/map/useLiveGps";
 import {
   buildWalkingRoute,
   getConfiguredResetBounds,
@@ -184,10 +178,6 @@ export default function PublicMemorialPortal() {
     }
     return cemetery?.plots.find((p) => p.id === selectedPlotId) || null;
   }, [cemetery, selectedPlotId, selectedPlotDetail]);
-
-  const liveGps = useLiveGps(
-    selectedPlot ? { lat: selectedPlot.lat, lng: selectedPlot.lng } : null
-  );
 
   const activeMemorial = useMemo(() => {
     if (!selectedPlot) return null;
@@ -580,7 +570,6 @@ export default function PublicMemorialPortal() {
             walkingRoute={walkingRoute}
             flyToTarget={flyToTarget}
             rightOverlayPadding={selectedPlot ? 410 : 0}
-            userLocation={liveGps.location}
             readOnlyVisitorMode
           />
 
@@ -760,11 +749,11 @@ export default function PublicMemorialPortal() {
               )}
 
               {/* Walk-to-Plot GPS / Gate Directions */}
-              <div className="rounded-xl bg-sky-950/45 border border-sky-500/30 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="rounded-xl bg-sky-950/45 border border-sky-500/30 p-3 space-y-2">
+                <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 font-semibold text-sky-300">
                     <Navigation className="w-3.5 h-3.5" />
-                    <span>Walk-to-Plot GPS</span>
+                    <span>Walk-to-Plot Directions</span>
                   </div>
                   <button
                     type="button"
@@ -774,99 +763,6 @@ export default function PublicMemorialPortal() {
                     {showDirections ? "Hide Path" : "Show Path"}
                   </button>
                 </div>
-
-                {/* Live Browser GPS Guidance */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      liveGps.tracking
-                        ? liveGps.stopTracking()
-                        : liveGps.startTracking()
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
-                      liveGps.tracking
-                        ? "bg-blue-500 text-white shadow-sm"
-                        : "bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40"
-                    }`}
-                  >
-                    <LocateFixed
-                      className={`w-3.5 h-3.5 ${liveGps.tracking ? "animate-pulse" : ""}`}
-                    />
-                    <span>
-                      {liveGps.tracking ? "Stop Live GPS" : "Start Live GPS"}
-                    </span>
-                  </button>
-
-                  <a
-                    href={buildExternalMapsUrl(
-                      selectedPlot.lat,
-                      selectedPlot.lng,
-                      "google"
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2 py-1.5 text-[11px] font-medium text-slate-200"
-                  >
-                    <span>Google Maps</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-
-                  <a
-                    href={buildExternalMapsUrl(
-                      selectedPlot.lat,
-                      selectedPlot.lng,
-                      "apple"
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2 py-1.5 text-[11px] font-medium text-slate-200"
-                  >
-                    <span>Apple Maps</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-
-                {liveGps.error && (
-                  <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-                    {liveGps.error}
-                  </div>
-                )}
-
-                {liveGps.tracking && liveGps.guidance && (
-                  <div className="rounded-lg bg-blue-950/70 border border-blue-400/40 px-2.5 py-2 space-y-0.5">
-                    <div className="flex items-center justify-between text-xs font-semibold text-blue-100">
-                      <span>
-                        {liveGps.guidance.distanceFt < 15
-                          ? "You have arrived at this plot!"
-                          : `${Math.round(liveGps.guidance.distanceFt)} ft away (${liveGps.guidance.cardinal})`}
-                      </span>
-                      <span className="font-mono text-[10px] text-blue-300">
-                        {Math.round(liveGps.guidance.bearingDeg)}°
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-blue-300/90 flex items-center justify-between">
-                      <span>
-                        GPS accuracy ±{liveGps.location?.accuracyMeters ?? 0} m
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!liveGps.location) return;
-                          setFlyToTarget({
-                            lng: liveGps.location.lng,
-                            lat: liveGps.location.lat,
-                            zoom: 20.5,
-                            ts: Date.now(),
-                          });
-                        }}
-                        className="underline hover:text-white cursor-pointer"
-                      >
-                        Center on me
-                      </button>
-                    </div>
-                  </div>
-                )}
 
                 {walkingRoute && (
                   <>

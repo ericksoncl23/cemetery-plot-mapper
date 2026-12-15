@@ -84,7 +84,6 @@ interface CemeteryMapProps {
   isSectionsPanelOpen?: boolean;
   onOpenSearchTools?: () => void;
   activeSinglePlotSectionLabel?: string | null;
-  userLocation?: { lat: number; lng: number; accuracyMeters?: number } | null;
 }
 
 if (typeof window !== "undefined") {
@@ -121,7 +120,6 @@ export default function CemeteryMap({
   isSectionsPanelOpen = false,
   onOpenSearchTools,
   activeSinglePlotSectionLabel = null,
-  userLocation = null,
 }: CemeteryMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -1095,58 +1093,6 @@ export default function CemeteryMap({
       return () => cancelAnimationFrame(rafId);
     }
   }, [walkingRoute, rightOverlayPadding, mapLoaded]);
-
-  // Sync live GPS user location blue dot & direct GPS-to-grave connector line
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapLoaded || !isStyleReady(map)) return;
-    const gpsSrc = map.getSource("user-gps-source") as GeoJSONSource | undefined;
-    const gpsLineSrc = map.getSource("user-gps-line-source") as
-      | GeoJSONSource
-      | undefined;
-    if (!gpsSrc || !gpsLineSrc) return;
-
-    if (!userLocation) {
-      gpsSrc.setData(EMPTY_FC);
-      gpsLineSrc.setData(EMPTY_FC);
-      return;
-    }
-
-    gpsSrc.setData({
-      type: "FeatureCollection",
-      features: [
-        {
-          type: "Feature",
-          properties: { accuracy: userLocation.accuracyMeters ?? 0 },
-          geometry: {
-            type: "Point",
-            coordinates: [userLocation.lng, userLocation.lat],
-          },
-        },
-      ],
-    });
-
-    if (selectedPlot) {
-      gpsLineSrc.setData({
-        type: "FeatureCollection",
-        features: [
-          {
-            type: "Feature",
-            properties: {},
-            geometry: {
-              type: "LineString",
-              coordinates: [
-                [userLocation.lng, userLocation.lat],
-                [selectedPlot.lng, selectedPlot.lat],
-              ],
-            },
-          },
-        ],
-      });
-    } else {
-      gpsLineSrc.setData(EMPTY_FC);
-    }
-  }, [userLocation, selectedPlot, mapLoaded]);
 
   const lastHandledFlyTsRef = useRef<number | null>(null);
   const layoutOverlayRef = useRef({

@@ -119,18 +119,6 @@ export function buildUnifiedMapStyle(): StyleSpecification {
         maxzoom: 22,
         tolerance: 0,
       },
-      "user-gps-source": {
-        type: "geojson",
-        data: EMPTY_FC,
-        maxzoom: 22,
-        tolerance: 0,
-      },
-      "user-gps-line-source": {
-        type: "geojson",
-        data: EMPTY_FC,
-        maxzoom: 22,
-        tolerance: 0,
-      },
     },
     layers: [
       {
@@ -280,44 +268,6 @@ export function buildUnifiedMapStyle(): StyleSpecification {
           "line-color": "#38bdf8",
           "line-width": 4,
           "line-dasharray": [1.5, 1.5],
-        },
-      },
-      // Live GPS-to-grave guidance line
-      {
-        id: "user-gps-line",
-        type: "line",
-        source: "user-gps-line-source",
-        layout: { "line-cap": "round" },
-        paint: {
-          "line-color": "#60a5fa",
-          "line-width": 3,
-          "line-dasharray": [1, 2],
-          "line-opacity": 0.9,
-        },
-      },
-      // Live GPS user location halo & blue dot
-      {
-        id: "user-gps-halo",
-        type: "circle",
-        source: "user-gps-source",
-        paint: {
-          "circle-radius": 18,
-          "circle-color": "#3b82f6",
-          "circle-opacity": 0.22,
-          "circle-stroke-width": 1.5,
-          "circle-stroke-color": "#60a5fa",
-          "circle-stroke-opacity": 0.5,
-        },
-      },
-      {
-        id: "user-gps-dot",
-        type: "circle",
-        source: "user-gps-source",
-        paint: {
-          "circle-radius": 7,
-          "circle-color": "#2563eb",
-          "circle-stroke-width": 2.5,
-          "circle-stroke-color": "#ffffff",
         },
       },
       {
