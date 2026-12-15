@@ -1,11 +1,22 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import {
+  createDbSession,
+  getSessionCookieOptions,
   hashPassword,
   requireAdminApi,
   requireStaffApi,
+  revokeAllUserSessions,
+  SESSION_COOKIE_NAME,
   verifyPassword,
 } from "@/lib/auth";
+import {
+  changePasswordSchema,
+  createUserSchema,
+  parseJsonBody,
+} from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function GET() {
   const auth = await requireStaffApi();
@@ -19,6 +30,7 @@ export async function GET() {
       name: true,
       role: true,
       createdAt: true,
+      _count: { select: { sessions: true } },
     },
   });
 
@@ -30,23 +42,9 @@ export async function POST(request: Request) {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
-    const email = String(body.email || "")
-      .trim()
-      .toLowerCase();
-    const name = String(body.name || "").trim();
-    const password = String(body.password || "");
-    const role = String(body.role || "TRUSTEE").toUpperCase();
-
-    if (!email || !name || password.length < 8) {
-      return Response.json(
-        {
-          error:
-            "Name, email, and a password of at least 8 characters are required.",
-        },
-        { status: 400 }
-      );
-    }
+    const parsed = await parseJsonBody(request, createUserSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const { email, name, password, role } = parsed.data;
 
     const exists = await prisma.staffUser.findUnique({ where: { email } });
     if (exists) {
@@ -60,7 +58,7 @@ export async function POST(request: Request) {
       data: {
         email,
         name,
-        role: ["ADMIN", "SEXTON", "TRUSTEE"].includes(role) ? role : "TRUSTEE",
+        role,
         passwordHash: hashPassword(password),
       },
       select: {
@@ -70,6 +68,15 @@ export async function POST(request: Request) {
         role: true,
         createdAt: true,
       },
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "CREATE",
+      entityType: "STAFF_USER",
+      entityId: created.id,
+      summary: `Created staff account ${created.email} (${created.role})`,
+      after: { email: created.email, name: created.name, role: created.role },
     });
 
     return Response.json({ user: created }, { status: 201 });
@@ -87,19 +94,9 @@ export async function PATCH(request: Request) {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
-    const currentPassword = String(body.currentPassword || "");
-    const newPassword = String(body.newPassword || "");
-
-    if (!currentPassword || newPassword.length < 8) {
-      return Response.json(
-        {
-          error:
-            "Current password and a new password (min 8 characters) are required.",
-        },
-        { status: 400 }
-      );
-    }
+    const parsed = await parseJsonBody(request, changePasswordSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const { currentPassword, newPassword } = parsed.data;
 
     const dbUser = await prisma.staffUser.findUnique({
       where: { id: auth.user.id },
@@ -117,6 +114,23 @@ export async function PATCH(request: Request) {
       data: {
         passwordHash: hashPassword(newPassword),
       },
+    });
+
+    // Revoke all previous sessions & issue a fresh rotated session for this device
+    const nextTokenVersion = await revokeAllUserSessions(auth.user.id);
+    const newToken = await createDbSession(
+      { ...auth.user, tokenVersion: nextTokenVersion },
+      { userAgent: request.headers.get("user-agent") }
+    );
+    const cookieStore = await cookies();
+    cookieStore.set(SESSION_COOKIE_NAME, newToken, getSessionCookieOptions());
+
+    await logAudit({
+      actor: auth.user,
+      action: "UPDATE",
+      entityType: "STAFF_USER",
+      entityId: auth.user.id,
+      summary: "Changed password and revoked other active sessions",
     });
 
     return Response.json({ updated: true });
@@ -153,6 +167,21 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
+  const target = await prisma.staffUser.findUnique({
+    where: { id: targetId },
+    select: { id: true, email: true, role: true },
+  });
+
   await prisma.staffUser.delete({ where: { id: targetId } });
+
+  await logAudit({
+    actor: auth.user,
+    action: "DELETE",
+    entityType: "STAFF_USER",
+    entityId: targetId,
+    summary: `Deleted staff account ${target?.email || targetId}`,
+    before: target,
+  });
+
   return Response.json({ deleted: true });
 }

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   Check,
   ChevronLeft,
+  ClipboardList,
   Compass,
   Download,
   ExternalLink,
@@ -17,12 +18,14 @@ import {
   Pencil,
   Plus,
   PlusSquare,
+  Redo2,
   RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from "lucide-react";
@@ -30,6 +33,10 @@ import CemeteryMap, { MapToolMode } from "./CemeteryMap";
 import GridGeneratorPanel, { GridDraftState } from "./GridGeneratorPanel";
 import PlotInspector from "./PlotInspector";
 import StaffAuthModal from "./StaffAuthModal";
+import AuditLogModal from "./staff/AuditLogModal";
+import CsvImportModal from "./staff/CsvImportModal";
+import SinglePlotModal from "./staff/SinglePlotModal";
+import { useUndoStack } from "./staff/useUndoStack";
 import {
   buildWalkingRoute,
   computeSectionBoundaryFromPlots,
@@ -80,6 +87,10 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [toolMode, setToolMode] = useState<MapToolMode>("SELECT");
   const [showStaffModal, setShowStaffModal] = useState(false);
+  const [showAuditModal, setShowAuditModal] = useState(false);
+  const [selectedPlotDetail, setSelectedPlotDetail] =
+    useState<PlotRecord | null>(null);
+  const undoStack = useUndoStack();
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState("");
@@ -170,7 +181,7 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
 
   const fetchCemetery = useCallback(async () => {
     try {
-      const res = await fetch("/api/cemetery", { cache: "no-store" });
+      const res = await fetch("/api/cemetery?slim=1", { cache: "no-store" });
       if (res.ok) {
         const data = (await res.json()) as CemeteryOverview;
         setCemetery(data);
@@ -195,9 +206,29 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
     }
   }, [singleSectionId]);
 
+  const fetchSelectedPlotDetail = useCallback(async (plotId: string | null) => {
+    if (!plotId) {
+      setSelectedPlotDetail(null);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/plots/${plotId}`, { cache: "no-store" });
+      if (res.ok) {
+        const detail = (await res.json()) as PlotRecord;
+        setSelectedPlotDetail(detail);
+      }
+    } catch {
+      // keep slim fallback
+    }
+  }, []);
+
   useEffect(() => {
     fetchCemetery();
   }, [fetchCemetery]);
+
+  useEffect(() => {
+    void fetchSelectedPlotDetail(selectedPlotId);
+  }, [selectedPlotId, fetchSelectedPlotDetail]);
 
   // Filtered plots & matched set for live map highlighting
   const { filteredPlots, matchedPlotIds } = useMemo(() => {
@@ -243,10 +274,12 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
     };
   }, [cemetery, searchQuery, statusFilter, sectionFilter]);
 
-  const selectedPlot = useMemo(
-    () => cemetery?.plots.find((p) => p.id === selectedPlotId) || null,
-    [cemetery, selectedPlotId]
-  );
+  const selectedPlot = useMemo(() => {
+    if (selectedPlotDetail && selectedPlotDetail.id === selectedPlotId) {
+      return selectedPlotDetail;
+    }
+    return cemetery?.plots.find((p) => p.id === selectedPlotId) || null;
+  }, [cemetery, selectedPlotId, selectedPlotDetail]);
 
   // Live Ghost Preview & real-time overlap validation for Plot Generator
   const { previewGrid, previewOverlapError } = useMemo(() => {
@@ -524,6 +557,10 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
         };
       });
 
+      const prevLat = movingPlot?.lat;
+      const prevLng = movingPlot?.lng;
+      const plotLabel = movingPlot?.plotNumber || plotId;
+
       try {
         const res = await fetch(`/api/plots/${plotId}`, {
           method: "PATCH",
@@ -539,12 +576,42 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
           return;
         }
         await fetchCemetery();
+        if (selectedPlotId === plotId) {
+          await fetchSelectedPlotDetail(plotId);
+        }
+        if (typeof prevLat === "number" && typeof prevLng === "number") {
+          undoStack.pushAction({
+            label: `Move Plot ${plotLabel}`,
+            undo: async () => {
+              await fetch(`/api/plots/${plotId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ lat: prevLat, lng: prevLng }),
+              });
+              await fetchCemetery();
+              if (selectedPlotId === plotId) {
+                await fetchSelectedPlotDetail(plotId);
+              }
+            },
+            redo: async () => {
+              await fetch(`/api/plots/${plotId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ lat, lng }),
+              });
+              await fetchCemetery();
+              if (selectedPlotId === plotId) {
+                await fetchSelectedPlotDetail(plotId);
+              }
+            },
+          });
+        }
       } catch {
         setMovePlotError("Network error while moving plot.");
         await fetchCemetery();
       }
     },
-    [cemetery, fetchCemetery]
+    [cemetery, fetchCemetery, fetchSelectedPlotDetail, selectedPlotId, undoStack]
   );
 
   const handleCreateSinglePlot = async (e: React.FormEvent) => {
@@ -939,6 +1006,43 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
 
         {/* Right Actions */}
         <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+          <div className="hidden sm:inline-flex items-center rounded-lg bg-slate-900 border border-slate-700/80 overflow-hidden">
+            <button
+              type="button"
+              disabled={!undoStack.canUndo}
+              onClick={() => void undoStack.undo()}
+              className="px-2 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-35 transition cursor-pointer disabled:cursor-not-allowed"
+              title={
+                undoStack.lastUndoLabel
+                  ? `Undo: ${undoStack.lastUndoLabel} (Ctrl+Z)`
+                  : "Undo (Ctrl+Z)"
+              }
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!undoStack.canRedo}
+              onClick={() => void undoStack.redo()}
+              className="px-2 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-35 border-l border-slate-700/80 transition cursor-pointer disabled:cursor-not-allowed"
+              title={
+                undoStack.lastRedoLabel
+                  ? `Redo: ${undoStack.lastRedoLabel} (Ctrl+Y)`
+                  : "Redo (Ctrl+Y)"
+              }
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAuditModal(true)}
+            className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 px-2 py-1.5 text-xs font-medium text-slate-200 transition cursor-pointer"
+            title="View Staff Audit Trail"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <span className="hidden xl:inline">Audit</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1895,269 +1999,54 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
 
           {/* CSV Bulk Import Modal */}
           {showCsvImport && (
-            <div className="absolute inset-0 z-20 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-              <form
-                onSubmit={handleRunCsvImport}
-                className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 p-4 shadow-2xl space-y-3 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-white">
-                      Bulk Import Plots, Burials & Deeds (CSV)
-                    </h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Matches <code className="text-cyan-300">PlotNumber</code>{" "}
-                      or <code className="text-cyan-300">Block, Row, Lot, Grave</code>.
-                      Include only the columns you need — all overview, burial,
-                      and deed fields are supported.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowCsvImport(false)}
-                    className="text-slate-400 hover:text-white px-2 py-1 shrink-0"
-                  >
-                    Close
-                  </button>
-                </div>
-
-                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 space-y-1.5 text-[10.5px] text-slate-300">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-200">
-                      Supported Column Groups
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleDownloadCsvTemplate}
-                      className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 px-2 py-1 text-[10.5px] font-semibold text-cyan-300 transition cursor-pointer"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>Download Full Template (.csv)</span>
-                    </button>
-                  </div>
-                  <div className="leading-relaxed text-slate-400">
-                    <strong className="text-emerald-300">Overview:</strong>{" "}
-                    Status, PlotType, Price, Capacity, MonumentType, Notes,
-                    WidthFt, LengthFt, RotationDeg
-                    <br />
-                    <strong className="text-blue-300">Burial:</strong>{" "}
-                    FirstName, MiddleName, LastName, MaidenName, Suffix,
-                    BirthDate, DeathDate, BurialDate, IntermentType, Veteran,
-                    VeteranBranch, FuneralHome, Epitaph, Obituary, IsPublic
-                    <br />
-                    <strong className="text-amber-300">Deed:</strong>{" "}
-                    DeedNumber, DeedOwner, OwnerPhone, OwnerEmail, OwnerAddress,
-                    PurchaseDate, PurchasePrice, DeedStatus, DeedNotes
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Upload .csv file or paste spreadsheet rows below
-                  </label>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === "string") {
-                          setCsvText(reader.result);
-                        }
-                      };
-                      reader.readAsText(file);
-                    }}
-                    className="w-full text-[11px] text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-emerald-300 hover:file:bg-slate-700 mb-2"
-                  />
-                  <textarea
-                    rows={6}
-                    value={csvText}
-                    onChange={(e) => setCsvText(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 border border-slate-700 p-2.5 font-mono text-[11px] text-slate-200 focus:border-cyan-400 focus:outline-none"
-                  />
-                </div>
-
-                {importFeedback && (
-                  <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 p-2.5 text-[11px] text-emerald-200">
-                    {importFeedback}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowCsvImport(false)}
-                    className="rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2 text-slate-300"
-                  >
-                    Done
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={importingCsv}
-                    className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-4 py-2 transition"
-                  >
-                    {importingCsv ? "Importing..." : "Import Records"}
-                  </button>
-                </div>
-              </form>
-            </div>
+            <CsvImportModal
+              csvText={csvText}
+              onChangeCsvText={setCsvText}
+              importFeedback={importFeedback}
+              importingCsv={importingCsv}
+              onDownloadTemplate={handleDownloadCsvTemplate}
+              onSubmit={handleRunCsvImport}
+              onClose={() => setShowCsvImport(false)}
+            />
           )}
 
-          {/* Single Plot Quick-Create Modal */}
           {showStaffModal && (
             <StaffAuthModal
               currentUser={currentUser}
               onClose={() => setShowStaffModal(false)}
             />
           )}
+
+          {showAuditModal && (
+            <AuditLogModal onClose={() => setShowAuditModal(false)} />
+          )}
+
           {singlePlotCoords && (
-            <div className="absolute inset-0 z-20 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-              <form
-                onSubmit={handleCreateSinglePlot}
-                className="w-full max-w-sm rounded-2xl bg-slate-900 border border-slate-700 p-4 shadow-2xl space-y-3 text-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-white">
-                    Add Single Plot to Section
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSinglePlotError(null);
-                      setSinglePlotCoords(null);
-                    }}
-                    className="text-slate-400 hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-400 font-mono">
-                  GPS: {singlePlotCoords[1].toFixed(6)}°,{" "}
-                  {singlePlotCoords[0].toFixed(6)}°
-                </p>
-
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Section
-                  </label>
-                  <select
-                    value={singleSectionId}
-                    onChange={(e) =>
-                      applySinglePlotSectionDefaults(e.target.value)
-                    }
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-white"
-                  >
-                    {cemetery.sections.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.code} — {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Plot Number *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={singlePlotNumber}
-                      onChange={(e) => setSinglePlotNumber(e.target.value)}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 font-mono text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Row Label
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={singleRowLabel}
-                      onChange={(e) => setSingleRowLabel(e.target.value)}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Width (ft)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min={1}
-                      value={singleWidthFt}
-                      onChange={(e) => setSingleWidthFt(Number(e.target.value))}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Length (ft)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min={1}
-                      value={singleLengthFt}
-                      onChange={(e) => setSingleLengthFt(Number(e.target.value))}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Angle (°)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min={0}
-                      max={360}
-                      value={singleRotationDeg}
-                      onChange={(e) =>
-                        setSingleRotationDeg(Number(e.target.value))
-                      }
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-white"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Listed Price ($)
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min={0}
-                    value={singlePrice}
-                    onChange={(e) => setSinglePrice(Number(e.target.value))}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-white"
-                  />
-                </div>
-
-                {singlePlotError && (
-                  <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-200">
-                    {singlePlotError}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={creatingSingle}
-                  className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 transition cursor-pointer disabled:opacity-60"
-                >
-                  {creatingSingle ? "Saving..." : "Place Plot Polygon"}
-                </button>
-              </form>
-            </div>
+            <SinglePlotModal
+              coords={singlePlotCoords}
+              sections={cemetery.sections}
+              sectionId={singleSectionId}
+              onChangeSection={applySinglePlotSectionDefaults}
+              plotNumber={singlePlotNumber}
+              onChangePlotNumber={setSinglePlotNumber}
+              rowLabel={singleRowLabel}
+              onChangeRowLabel={setSingleRowLabel}
+              widthFt={singleWidthFt}
+              onChangeWidthFt={setSingleWidthFt}
+              lengthFt={singleLengthFt}
+              onChangeLengthFt={setSingleLengthFt}
+              rotationDeg={singleRotationDeg}
+              onChangeRotationDeg={setSingleRotationDeg}
+              price={singlePrice}
+              onChangePrice={setSinglePrice}
+              error={singlePlotError}
+              creating={creatingSingle}
+              onSubmit={handleCreateSinglePlot}
+              onCancel={() => {
+                setSinglePlotError(null);
+                setSinglePlotCoords(null);
+              }}
+            />
           )}
         </main>
 
@@ -2172,7 +2061,12 @@ export default function StaffWorkspace({ currentUser }: StaffWorkspaceProps) {
                 setToolMode("SELECT");
               }
             }}
-            onRefresh={fetchCemetery}
+            onRefresh={async () => {
+              await fetchCemetery();
+              if (selectedPlotId) {
+                await fetchSelectedPlotDetail(selectedPlotId);
+              }
+            }}
             onFlyToPlot={(p) =>
               setFlyToTarget({
                 lng: p.lng,

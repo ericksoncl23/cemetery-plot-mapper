@@ -24,6 +24,7 @@ import {
   Trash2,
   AlertTriangle,
 } from "lucide-react";
+import BackupPanel from "@/components/BackupPanel";
 import {
   CemeteryEntrance,
   GeoJsonPolygon,
@@ -2157,6 +2158,11 @@ export default function SiteConfigWorkspace({
               </button>
             </div>
           </form>
+          {isAdmin && (
+            <div className="px-4 pb-5">
+              <BackupPanel />
+            </div>
+          )}
         </aside>
 
         {/* Right Interactive Satellite Map Bounds & Entrance Editor */}

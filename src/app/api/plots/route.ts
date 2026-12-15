@@ -1,51 +1,50 @@
 import { prisma } from "@/lib/prisma";
 import {
+  computeBoundingBoxDegrees,
   computeSectionBoundaryFromPlots,
   createPlotPolygon,
   findOverlappingPlot,
   findOverlappingSection,
   GeoJsonPolygon,
 } from "@/lib/geo";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { createPlotSchema, parseJsonBody } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, createPlotSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const body = parsed.data;
+
     const {
       cemeteryId,
       sectionId,
       plotNumber,
-      rowLabel = "A",
+      rowLabel,
       lotNumber = null,
-      graveNumber = "01",
-      plotType = "STANDARD",
-      status = "AVAILABLE",
-      capacity = 1,
-      price = 2400,
-      widthFt = 4.0,
-      lengthFt = 8.5,
-      rotationDeg = 87,
+      graveNumber,
+      plotType,
+      status,
+      capacity,
+      price,
+      widthFt,
+      lengthFt,
+      rotationDeg,
       lat,
       lng,
       monumentType = null,
       notes = null,
     } = body;
 
-    if (!cemeteryId || !sectionId || !plotNumber || typeof lat !== "number" || typeof lng !== "number") {
-      return Response.json(
-        { error: "cemeteryId, sectionId, plotNumber, lat, and lng are required" },
-        { status: 400 }
-      );
-    }
-
     const duplicate = await prisma.plot.findUnique({
       where: {
         cemeteryId_plotNumber: {
           cemeteryId,
-          plotNumber: String(plotNumber).trim(),
+          plotNumber,
         },
       },
     });
@@ -62,7 +61,10 @@ export async function POST(request: Request) {
       select: { id: true, name: true, code: true },
     });
     if (!targetSection) {
-      return Response.json({ error: "Target section not found." }, { status: 404 });
+      return Response.json(
+        { error: "Target section not found." },
+        { status: 404 }
+      );
     }
 
     const polygon = body.geometryGeoJson
@@ -70,35 +72,54 @@ export async function POST(request: Request) {
         ? body.geometryGeoJson
         : JSON.stringify(body.geometryGeoJson)
       : JSON.stringify(
-          createPlotPolygon(lng, lat, Number(widthFt), Number(lengthFt), Number(rotationDeg))
+          createPlotPolygon(lng, lat, widthFt, lengthFt, rotationDeg)
         );
 
-    // Check whether adding this plot overlaps another plot or causes section overlap
-    const [cemeteryPlots, otherSections] = await Promise.all([
-      prisma.plot.findMany({
-        where: { cemeteryId },
-        select: {
-          id: true,
-          sectionId: true,
-          plotNumber: true,
-          lng: true,
-          lat: true,
-          widthFt: true,
-          lengthFt: true,
-          rotationDeg: true,
-          geometryGeoJson: true,
-        },
-      }),
-      prisma.section.findMany({
-        where: { cemeteryId, id: { not: sectionId } },
-        select: { id: true, name: true, code: true, boundaryGeoJson: true },
-      }),
-    ]);
+    // SQL bounding-box prefilter for nearby plots (avoids loading entire cemetery)
+    const bufferFt = Math.max(widthFt, lengthFt) * 2 + 40;
+    const bbox = computeBoundingBoxDegrees([{ lat, lng }], bufferFt);
+
+    const [nearbyPlots, existingSectionPlots, otherSections] =
+      await Promise.all([
+        prisma.plot.findMany({
+          where: {
+            cemeteryId,
+            lat: { gte: bbox.minLat, lte: bbox.maxLat },
+            lng: { gte: bbox.minLng, lte: bbox.maxLng },
+          },
+          select: {
+            id: true,
+            sectionId: true,
+            plotNumber: true,
+            lng: true,
+            lat: true,
+            widthFt: true,
+            lengthFt: true,
+            rotationDeg: true,
+            geometryGeoJson: true,
+          },
+        }),
+        prisma.plot.findMany({
+          where: { sectionId },
+          select: {
+            lng: true,
+            lat: true,
+            widthFt: true,
+            lengthFt: true,
+            rotationDeg: true,
+            geometryGeoJson: true,
+          },
+        }),
+        prisma.section.findMany({
+          where: { cemeteryId, id: { not: sectionId } },
+          select: { id: true, name: true, code: true, boundaryGeoJson: true },
+        }),
+      ]);
 
     const newPlotPoly = JSON.parse(polygon) as GeoJsonPolygon;
-    const overlappingPlot = findOverlappingPlot(newPlotPoly, cemeteryPlots, {
-      lng: Number(lng),
-      lat: Number(lat),
+    const overlappingPlot = findOverlappingPlot(newPlotPoly, nearbyPlots, {
+      lng,
+      lat,
     });
     if (overlappingPlot) {
       return Response.json(
@@ -109,18 +130,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const existingSectionPlots = cemeteryPlots.filter(
-      (p) => p.sectionId === sectionId
-    );
-
     const projectedBoundary = computeSectionBoundaryFromPlots([
       ...existingSectionPlots,
       {
-        lng: Number(lng),
-        lat: Number(lat),
-        widthFt: Number(widthFt),
-        lengthFt: Number(lengthFt),
-        rotationDeg: Number(rotationDeg),
+        lng,
+        lat,
+        widthFt,
+        lengthFt,
+        rotationDeg,
         geometryGeoJson: polygon,
       },
     ]);
@@ -140,19 +157,19 @@ export async function POST(request: Request) {
         data: {
           cemeteryId,
           sectionId,
-          plotNumber: String(plotNumber).trim(),
-          rowLabel: String(rowLabel).trim(),
-          lotNumber: lotNumber ? String(lotNumber).trim() : null,
-          graveNumber: String(graveNumber).trim(),
+          plotNumber,
+          rowLabel,
+          lotNumber,
+          graveNumber,
           plotType,
           status,
-          capacity: Number(capacity),
-          price: Number(price),
-          widthFt: Number(widthFt),
-          lengthFt: Number(lengthFt),
-          rotationDeg: Number(rotationDeg),
-          lat: Number(lat),
-          lng: Number(lng),
+          capacity,
+          price,
+          widthFt,
+          lengthFt,
+          rotationDeg,
+          lat,
+          lng,
           geometryGeoJson: polygon,
           monumentType,
           notes,
@@ -170,6 +187,21 @@ export async function POST(request: Request) {
       });
 
       return plotRec;
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "CREATE",
+      entityType: "PLOT",
+      entityId: created.id,
+      summary: `Created plot ${created.plotNumber} in section ${targetSection.code}`,
+      after: {
+        plotNumber: created.plotNumber,
+        sectionId: created.sectionId,
+        lat: created.lat,
+        lng: created.lng,
+        status: created.status,
+      },
     });
 
     return Response.json(created, { status: 201 });

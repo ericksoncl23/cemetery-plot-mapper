@@ -82,6 +82,7 @@ model Plot {
   @@unique([cemeteryId, plotNumber])
   @@index([sectionId])
   @@index([status])
+  @@index([cemeteryId, lat, lng])
 }
 
 model Deed {
@@ -127,12 +128,48 @@ model Interment {
 }
 
 model StaffUser {
-  id           String   @id @default(cuid())
-  email        String   @unique
+  id           String     @id @default(cuid())
+  email        String     @unique
   name         String
-  role         String   @default("ADMIN")
+  role         String     @default("ADMIN")
   passwordHash String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  tokenVersion Int        @default(1)
+  sessions     Session[]
+  auditLogs    AuditLog[]
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  user      StaffUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String     @id @default(cuid())
+  actorId    String?
+  actor      StaffUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String
+  actorName  String
+  action     String
+  entityType String
+  entityId   String
+  summary    String
+  beforeJson String?
+  afterJson  String?
+  createdAt  DateTime   @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId])
 }
 

@@ -1,12 +1,15 @@
 import { prisma } from "@/lib/prisma";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { createDeedSchema, parseJsonBody } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, createDeedSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
     const {
       plotId,
       deedNumber,
@@ -17,14 +20,7 @@ export async function POST(request: Request) {
       purchaseDate,
       purchasePrice,
       notes = null,
-    } = body;
-
-    if (!plotId || !ownerName?.trim()) {
-      return Response.json(
-        { error: "plotId and ownerName are required" },
-        { status: 400 }
-      );
-    }
+    } = parsed.data;
 
     const generatedDeedNo =
       deedNumber?.trim() ||
@@ -60,6 +56,20 @@ export async function POST(request: Request) {
       }
 
       return deed;
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "CREATE",
+      entityType: "DEED",
+      entityId: result.id,
+      summary: `Issued deed ${result.deedNumber} to ${result.ownerName}`,
+      after: {
+        plotId: result.plotId,
+        deedNumber: result.deedNumber,
+        ownerName: result.ownerName,
+        purchasePrice: result.purchasePrice,
+      },
     });
 
     return Response.json(result, { status: 201 });

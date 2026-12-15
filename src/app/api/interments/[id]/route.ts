@@ -1,16 +1,20 @@
 import { prisma } from "@/lib/prisma";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { parseJsonBody, updateIntermentSchema } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
     const { id } = await params;
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, updateIntermentSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const body = parsed.data;
 
     const cleanFirst =
       typeof body.firstName === "string" ? body.firstName.trim() : undefined;
@@ -61,6 +65,19 @@ export async function PATCH(
       },
     });
 
+    await logAudit({
+      actor: auth.user,
+      action: "UPDATE",
+      entityType: "INTERMENT",
+      entityId: updated.id,
+      summary: `Updated interment ${updated.firstName} ${updated.lastName}`,
+      after: {
+        firstName: updated.firstName,
+        lastName: updated.lastName,
+        intermentType: updated.intermentType,
+      },
+    });
+
     return Response.json(updated);
   } catch (error) {
     console.error("PATCH /api/interments/[id] error:", error);
@@ -75,7 +92,7 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
@@ -101,6 +118,19 @@ export async function DELETE(
           data: { status: activeDeeds > 0 ? "RESERVED" : "AVAILABLE" },
         });
       }
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "DELETE",
+      entityType: "INTERMENT",
+      entityId: id,
+      summary: `Deleted interment ${existing.firstName} ${existing.lastName}`,
+      before: {
+        plotId: existing.plotId,
+        firstName: existing.firstName,
+        lastName: existing.lastName,
+      },
     });
 
     return Response.json({ deleted: true });

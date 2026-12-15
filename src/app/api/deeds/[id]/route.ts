@@ -1,16 +1,20 @@
 import { prisma } from "@/lib/prisma";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { parseJsonBody, updateDeedSchema } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
     const { id } = await params;
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, updateDeedSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const body = parsed.data;
 
     const existing = await prisma.deed.findUnique({ where: { id } });
     if (!existing) {
@@ -82,6 +86,16 @@ export async function PATCH(
       },
     });
 
+    await logAudit({
+      actor: auth.user,
+      action: "UPDATE",
+      entityType: "DEED",
+      entityId: updated.id,
+      summary: `Updated deed ${updated.deedNumber} (${updated.ownerName})`,
+      before: { deedNumber: existing.deedNumber, ownerName: existing.ownerName, status: existing.status },
+      after: { deedNumber: updated.deedNumber, ownerName: updated.ownerName, status: updated.status },
+    });
+
     return Response.json(updated);
   } catch (error) {
     console.error("PATCH /api/deeds/[id] error:", error);
@@ -96,7 +110,7 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
@@ -122,6 +136,15 @@ export async function DELETE(
           data: { status: "AVAILABLE" },
         });
       }
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "DELETE",
+      entityType: "DEED",
+      entityId: id,
+      summary: `Deleted deed ${existing.deedNumber} (${existing.ownerName})`,
+      before: { deedNumber: existing.deedNumber, ownerName: existing.ownerName, plotId: existing.plotId },
     });
 
     return Response.json({ deleted: true });

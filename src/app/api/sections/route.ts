@@ -1,32 +1,19 @@
 import { prisma } from "@/lib/prisma";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { createSectionSchema, parseJsonBody } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
-    const {
-      cemeteryId,
-      name,
-      code,
-      color = "#10b981",
-      description = null,
-    } = body;
+    const parsed = await parseJsonBody(request, createSectionSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const { cemeteryId, name, code, color, description = null } = parsed.data;
 
-    const cleanName = typeof name === "string" ? name.trim() : "";
-    const cleanCode =
-      typeof code === "string"
-        ? code.trim().toUpperCase().replace(/\s+/g, "-")
-        : "";
-
-    if (!cemeteryId || !cleanName || !cleanCode) {
-      return Response.json(
-        { error: "Section name and short code are required." },
-        { status: 400 }
-      );
-    }
+    const cleanName = name.trim();
+    const cleanCode = code.trim().toUpperCase().replace(/\s+/g, "-");
 
     const existing = await prisma.section.findUnique({
       where: {
@@ -61,6 +48,15 @@ export async function POST(request: Request) {
           coordinates: [[]],
         }),
       },
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "CREATE",
+      entityType: "SECTION",
+      entityId: created.id,
+      summary: `Created section "${created.name}" (${created.code})`,
+      after: { name: created.name, code: created.code, color: created.color },
     });
 
     return Response.json(created, { status: 201 });

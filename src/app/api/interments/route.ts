@@ -1,12 +1,15 @@
 import { prisma } from "@/lib/prisma";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { createIntermentSchema, parseJsonBody } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, createIntermentSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
     const {
       plotId,
       firstName,
@@ -17,21 +20,14 @@ export async function POST(request: Request) {
       birthDate = null,
       deathDate = null,
       burialDate = null,
-      intermentType = "FULL_BURIAL",
-      isVeteran = false,
+      intermentType,
+      isVeteran,
       veteranBranch = null,
       epitaph = null,
       obituary = null,
       funeralHome = null,
-      isPublic = true,
-    } = body;
-
-    if (!plotId || !firstName?.trim() || !lastName?.trim()) {
-      return Response.json(
-        { error: "plotId, firstName, and lastName are required" },
-        { status: 400 }
-      );
-    }
+      isPublic,
+    } = parsed.data;
 
     const plot = await prisma.plot.findUnique({
       where: { id: plotId },
@@ -90,6 +86,20 @@ export async function POST(request: Request) {
       });
 
       return interment;
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "CREATE",
+      entityType: "INTERMENT",
+      entityId: result.id,
+      summary: `Added interment ${result.firstName} ${result.lastName} to plot ${plot.plotNumber}`,
+      after: {
+        plotId: result.plotId,
+        firstName: result.firstName,
+        lastName: result.lastName,
+        intermentType: result.intermentType,
+      },
     });
 
     return Response.json(result, { status: 201 });

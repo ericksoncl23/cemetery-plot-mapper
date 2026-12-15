@@ -1,12 +1,14 @@
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import {
-  createSessionToken,
+  createDbSession,
   ensureDefaultAdmin,
   getSessionCookieOptions,
   SESSION_COOKIE_NAME,
   verifyPassword,
 } from "@/lib/auth";
+import { loginSchema, parseJsonBody } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
 
 const WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_ATTEMPTS_PER_IP_EMAIL = 10;
@@ -86,18 +88,9 @@ export async function POST(request: Request) {
   try {
     await ensureDefaultAdmin();
 
-    const body = await request.json();
-    const email = String(body.email || "")
-      .trim()
-      .toLowerCase();
-    const password = String(body.password || "");
-
-    if (!email || !password) {
-      return Response.json(
-        { error: "Email and password are required." },
-        { status: 400 }
-      );
-    }
+    const parsed = await parseJsonBody(request, loginSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const { email, password } = parsed.data;
 
     const now = Date.now();
     const ip = getClientIp(request);
@@ -135,9 +128,23 @@ export async function POST(request: Request) {
       role: staff.role,
     };
 
-    const token = createSessionToken(sessionUser);
+    const token = await createDbSession(
+      { ...sessionUser, tokenVersion: staff.tokenVersion },
+      {
+        ipAddress: ip,
+        userAgent: request.headers.get("user-agent"),
+      }
+    );
     const cookieStore = await cookies();
     cookieStore.set(SESSION_COOKIE_NAME, token, getSessionCookieOptions());
+
+    await logAudit({
+      actor: sessionUser,
+      action: "AUTH",
+      entityType: "STAFF_USER",
+      entityId: staff.id,
+      summary: `Staff sign-in from ${ip}`,
+    });
 
     return Response.json({ user: sessionUser });
   } catch (error) {

@@ -3,13 +3,19 @@ import { prisma } from "@/lib/prisma";
 import { seedDatabase } from "@/lib/seed-data";
 import { getAuthenticatedStaff, requireAdminApi } from "@/lib/auth";
 
+let seedChecked = false;
+
 export async function GET(request: NextRequest) {
   const mode = request.nextUrl.searchParams.get("mode");
+  const slim = request.nextUrl.searchParams.get("slim") === "1";
   const staff = mode === "public" ? null : await getAuthenticatedStaff();
   const isPublic = mode === "public" || !staff;
 
   try {
-    await seedDatabase(false);
+    if (!seedChecked) {
+      await seedDatabase(false);
+      seedChecked = true;
+    }
 
     const cemetery = await prisma.cemetery.findFirst({
       include: {
@@ -25,19 +31,41 @@ export async function GET(request: NextRequest) {
             section: {
               select: { id: true, name: true, code: true, color: true },
             },
-            interments: isPublic
+            interments: slim
               ? {
-                  where: { isPublic: true },
-                  orderBy: { deathDate: "desc" },
+                  where: isPublic ? { isPublic: true } : undefined,
+                  orderBy: isPublic ? { deathDate: "desc" } : { createdAt: "desc" },
+                  select: {
+                    id: true,
+                    plotId: true,
+                    firstName: true,
+                    middleName: true,
+                    lastName: true,
+                    maidenName: true,
+                    suffix: true,
+                    birthDate: true,
+                    deathDate: true,
+                    burialDate: true,
+                    intermentType: true,
+                    isVeteran: true,
+                    veteranBranch: true,
+                    isPublic: true,
+                  },
                 }
-              : {
-                  orderBy: { createdAt: "desc" },
-                },
-            deeds: isPublic
-              ? false
-              : {
-                  orderBy: { createdAt: "desc" },
-                },
+              : isPublic
+                ? {
+                    where: { isPublic: true },
+                    orderBy: { deathDate: "desc" },
+                  }
+                : {
+                    orderBy: { createdAt: "desc" },
+                  },
+            deeds:
+              isPublic || slim
+                ? false
+                : {
+                    orderBy: { createdAt: "desc" },
+                  },
           },
         },
       },
@@ -47,16 +75,23 @@ export async function GET(request: NextRequest) {
       return Response.json({ error: "No cemetery found" }, { status: 404 });
     }
 
-    const normalized = isPublic
-      ? {
-          ...cemetery,
-          plots: cemetery.plots.map((p) => ({
-            ...p,
-            notes: null,
-            deeds: [],
-          })),
-        }
-      : cemetery;
+    const normalized =
+      isPublic || slim
+        ? {
+            ...cemetery,
+            plots: cemetery.plots.map((p) => ({
+              ...p,
+              notes: isPublic ? null : p.notes,
+              interments: p.interments.map((i) => ({
+                epitaph: null,
+                obituary: null,
+                funeralHome: null,
+                ...i,
+              })),
+              deeds: isPublic || slim ? [] : (p as { deeds?: unknown[] }).deeds || [],
+            })),
+          }
+        : cemetery;
 
     return Response.json(normalized);
   } catch (error) {

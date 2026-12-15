@@ -1,24 +1,70 @@
+import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
+  computeBoundingBoxDegrees,
   computeSectionBoundaryFromPlots,
   createPlotPolygon,
   findOverlappingPlot,
   findOverlappingSection,
   GeoJsonPolygon,
 } from "@/lib/geo";
-import { requireStaffApi } from "@/lib/auth";
+import { getAuthenticatedStaff, requireWriteStaffApi } from "@/lib/auth";
 import { deleteLocalPlotPhoto } from "@/lib/uploads";
+import { parseJsonBody, updatePlotSchema } from "@/lib/validation";
+import { logAudit } from "@/lib/audit";
+
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await params;
+    const mode = request.nextUrl.searchParams.get("mode");
+    const staff = mode === "public" ? null : await getAuthenticatedStaff();
+    const isPublic = mode === "public" || !staff;
+
+    const plot = await prisma.plot.findUnique({
+      where: { id },
+      include: {
+        section: { select: { id: true, name: true, code: true, color: true } },
+        interments: isPublic
+          ? { where: { isPublic: true }, orderBy: { deathDate: "desc" } }
+          : { orderBy: { createdAt: "desc" } },
+        deeds: isPublic ? false : { orderBy: { createdAt: "desc" } },
+      },
+    });
+
+    if (!plot) {
+      return Response.json({ error: "Plot not found" }, { status: 404 });
+    }
+
+    if (isPublic) {
+      return Response.json({
+        ...plot,
+        notes: null,
+        deeds: [],
+      });
+    }
+
+    return Response.json(plot);
+  } catch (error) {
+    console.error("GET /api/plots/[id] error:", error);
+    return Response.json({ error: "Failed to load plot" }, { status: 500 });
+  }
+}
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
     const { id } = await params;
-    const body = await request.json();
+    const parsed = await parseJsonBody(request, updatePlotSchema);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const body = parsed.data;
 
     const existing = await prisma.plot.findUnique({ where: { id } });
     if (!existing) {
@@ -55,41 +101,63 @@ export async function PATCH(
 
     let nextSectionBoundaryJson: string | null = null;
     if (geometryChanged) {
-      const [currentSection, cemeteryPlots, otherSections] = await Promise.all([
-        prisma.section.findUnique({
-          where: { id: existing.sectionId },
-          select: { id: true, name: true, code: true },
-        }),
-        prisma.plot.findMany({
-          where: { cemeteryId: existing.cemeteryId },
-          select: {
-            id: true,
-            sectionId: true,
-            plotNumber: true,
-            lng: true,
-            lat: true,
-            widthFt: true,
-            lengthFt: true,
-            rotationDeg: true,
-            geometryGeoJson: true,
-          },
-        }),
-        prisma.section.findMany({
-          where: {
-            cemeteryId: existing.cemeteryId,
-            id: { not: existing.sectionId },
-          },
-          select: { id: true, name: true, code: true, boundaryGeoJson: true },
-        }),
-      ]);
-
-      // Prevent overlapping any other plot in the cemetery
-      const nextPoly = JSON.parse(geometryGeoJson) as GeoJsonPolygon;
-      const overlappingPlot = findOverlappingPlot(
-        nextPoly,
-        cemeteryPlots.filter((p) => p.id !== id),
-        { lng: nextLng, lat: nextLat }
+      const bufferFt = Math.max(nextWidth, nextLength) * 2 + 40;
+      const bbox = computeBoundingBoxDegrees(
+        [{ lat: nextLat, lng: nextLng }],
+        bufferFt
       );
+
+      const [currentSection, nearbyPlots, sectionPlots, otherSections] =
+        await Promise.all([
+          prisma.section.findUnique({
+            where: { id: existing.sectionId },
+            select: { id: true, name: true, code: true },
+          }),
+          prisma.plot.findMany({
+            where: {
+              cemeteryId: existing.cemeteryId,
+              id: { not: id },
+              lat: { gte: bbox.minLat, lte: bbox.maxLat },
+              lng: { gte: bbox.minLng, lte: bbox.maxLng },
+            },
+            select: {
+              id: true,
+              sectionId: true,
+              plotNumber: true,
+              lng: true,
+              lat: true,
+              widthFt: true,
+              lengthFt: true,
+              rotationDeg: true,
+              geometryGeoJson: true,
+            },
+          }),
+          prisma.plot.findMany({
+            where: { sectionId: existing.sectionId },
+            select: {
+              id: true,
+              lng: true,
+              lat: true,
+              widthFt: true,
+              lengthFt: true,
+              rotationDeg: true,
+              geometryGeoJson: true,
+            },
+          }),
+          prisma.section.findMany({
+            where: {
+              cemeteryId: existing.cemeteryId,
+              id: { not: existing.sectionId },
+            },
+            select: { id: true, name: true, code: true, boundaryGeoJson: true },
+          }),
+        ]);
+
+      const nextPoly = JSON.parse(geometryGeoJson) as GeoJsonPolygon;
+      const overlappingPlot = findOverlappingPlot(nextPoly, nearbyPlots, {
+        lng: nextLng,
+        lat: nextLat,
+      });
       if (overlappingPlot) {
         return Response.json(
           {
@@ -99,9 +167,6 @@ export async function PATCH(
         );
       }
 
-      const sectionPlots = cemeteryPlots.filter(
-        (p) => p.sectionId === existing.sectionId
-      );
       const projectedPlots = sectionPlots.map((p) =>
         p.id === id
           ? {
@@ -183,6 +248,41 @@ export async function PATCH(
       return plotRec;
     });
 
+    const isMoveOnly =
+      (nextLat !== existing.lat || nextLng !== existing.lng) &&
+      body.status === undefined &&
+      body.price === undefined;
+
+    await logAudit({
+      actor: auth.user,
+      action: isMoveOnly ? "MOVE" : "UPDATE",
+      entityType: "PLOT",
+      entityId: updated.id,
+      summary: isMoveOnly
+        ? `Moved plot ${updated.plotNumber} to (${updated.lat.toFixed(6)}, ${updated.lng.toFixed(6)})`
+        : `Updated plot ${updated.plotNumber} (${updated.status})`,
+      before: {
+        plotNumber: existing.plotNumber,
+        status: existing.status,
+        price: existing.price,
+        lat: existing.lat,
+        lng: existing.lng,
+        widthFt: existing.widthFt,
+        lengthFt: existing.lengthFt,
+        rotationDeg: existing.rotationDeg,
+      },
+      after: {
+        plotNumber: updated.plotNumber,
+        status: updated.status,
+        price: updated.price,
+        lat: updated.lat,
+        lng: updated.lng,
+        widthFt: updated.widthFt,
+        lengthFt: updated.lengthFt,
+        rotationDeg: updated.rotationDeg,
+      },
+    });
+
     return Response.json(updated);
   } catch (error) {
     console.error("PATCH /api/plots/[id] error:", error);
@@ -194,7 +294,7 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
@@ -208,7 +308,6 @@ export async function DELETE(
       await tx.plot.delete({ where: { id } });
 
       if (existing) {
-        // Shrink section boundary tightly around remaining plots (or clear if empty)
         const remainingPlots = await tx.plot.findMany({
           where: { sectionId: existing.sectionId },
           select: {
@@ -227,6 +326,23 @@ export async function DELETE(
         });
       }
     });
+
+    if (existing) {
+      await logAudit({
+        actor: auth.user,
+        action: "DELETE",
+        entityType: "PLOT",
+        entityId: id,
+        summary: `Deleted plot ${existing.plotNumber}`,
+        before: {
+          plotNumber: existing.plotNumber,
+          sectionId: existing.sectionId,
+          status: existing.status,
+          lat: existing.lat,
+          lng: existing.lng,
+        },
+      });
+    }
 
     return Response.json({ deleted: true });
   } catch (error) {

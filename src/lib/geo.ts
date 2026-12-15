@@ -1752,3 +1752,74 @@ export function buildWalkingRoute(
     steps,
   };
 }
+
+
+export interface GeoBoundingBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+/**
+ * Compute a WGS84 lat/lng bounding box padded by `bufferFt` around one or more points.
+ * Used to prefilter candidate plots in SQL before exact polygon overlap tests.
+ */
+export function computeBoundingBoxDegrees(
+  points: Array<{ lat: number; lng: number }>,
+  bufferFt = 60
+): GeoBoundingBox {
+  if (points.length === 0) {
+    return { minLat: -90, maxLat: 90, minLng: -180, maxLng: 180 };
+  }
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+
+  for (const pt of points) {
+    if (pt.lat < minLat) minLat = pt.lat;
+    if (pt.lat > maxLat) maxLat = pt.lat;
+    if (pt.lng < minLng) minLng = pt.lng;
+    if (pt.lng > maxLng) maxLng = pt.lng;
+  }
+
+  const refLat = (minLat + maxLat) / 2;
+  const { metersPerDegLat, metersPerDegLng } = metersPerDegree(refLat);
+  const bufferMeters = Math.max(0, bufferFt) * FEET_TO_METERS;
+  const dLat = bufferMeters / metersPerDegLat;
+  const dLng = bufferMeters / Math.max(1e-6, metersPerDegLng);
+
+  return {
+    minLat: minLat - dLat,
+    maxLat: maxLat + dLat,
+    minLng: minLng - dLng,
+    maxLng: maxLng + dLng,
+  };
+}
+
+/**
+ * Compute straight-line distance (in feet) and compass bearing (0-360 deg)
+ * between two WGS84 coordinates. Used by live GPS Walk-to-Grave navigation.
+ */
+export function distanceAndBearingFeet(
+  fromLng: number,
+  fromLat: number,
+  toLng: number,
+  toLat: number
+): { distanceFt: number; bearingDeg: number; cardinal: string } {
+  const refLat = (fromLat + toLat) / 2;
+  const { metersPerDegLat, metersPerDegLng } = metersPerDegree(refLat);
+  const dxMeters = (toLng - fromLng) * metersPerDegLng;
+  const dyMeters = (toLat - fromLat) * metersPerDegLat;
+  const distMeters = Math.hypot(dxMeters, dyMeters);
+  const distanceFt = distMeters * METERS_TO_FEET;
+
+  let bearingDeg = (Math.atan2(dxMeters, dyMeters) * 180) / Math.PI;
+  if (bearingDeg < 0) bearingDeg += 360;
+
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const cardinal = dirs[Math.round(bearingDeg / 45) % 8];
+
+  return { distanceFt, bearingDeg, cardinal };
+}

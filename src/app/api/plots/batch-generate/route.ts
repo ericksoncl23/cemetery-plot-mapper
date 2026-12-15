@@ -1,12 +1,14 @@
 import { prisma } from "@/lib/prisma";
 import {
+  computeBoundingBoxDegrees,
   computeSectionBoundaryFromPlots,
   findOverlappingPlot,
   findOverlappingSection,
   generatePlotGrid,
   GridGeneratorParams,
 } from "@/lib/geo";
-import { requireStaffApi } from "@/lib/auth";
+import { requireWriteStaffApi } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 
 interface BatchGenerateRequest extends GridGeneratorParams {
   cemeteryId: string;
@@ -18,7 +20,7 @@ interface BatchGenerateRequest extends GridGeneratorParams {
 }
 
 export async function POST(request: Request) {
-  const auth = await requireStaffApi();
+  const auth = await requireWriteStaffApi();
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
@@ -146,9 +148,17 @@ export async function POST(request: Request) {
       );
     }
 
-    // Also prevent generated plots from overlapping any existing plots
-    const allCemeteryPlots = await prisma.plot.findMany({
-      where: { cemeteryId: body.cemeteryId },
+    // SQL bounding-box prefilter around all generated plots before exact polygon overlap checks
+    const gridBbox = computeBoundingBoxDegrees(
+      generated.plots.map((p) => ({ lat: p.lat, lng: p.lng })),
+      Math.max(body.widthFt || 4, body.lengthFt || 8.5) * 2 + 40
+    );
+    const nearbyPlots = await prisma.plot.findMany({
+      where: {
+        cemeteryId: body.cemeteryId,
+        lat: { gte: gridBbox.minLat, lte: gridBbox.maxLat },
+        lng: { gte: gridBbox.minLng, lte: gridBbox.maxLng },
+      },
       select: {
         id: true,
         plotNumber: true,
@@ -158,7 +168,7 @@ export async function POST(request: Request) {
       },
     });
     for (const p of generated.plots) {
-      const plotConflict = findOverlappingPlot(p.geometry, allCemeteryPlots, {
+      const plotConflict = findOverlappingPlot(p.geometry, nearbyPlots, {
         lng: p.lng,
         lat: p.lat,
       });
@@ -240,6 +250,19 @@ export async function POST(request: Request) {
       }
 
       return { sectionId, createdCount: generated.plots.length };
+    });
+
+    await logAudit({
+      actor: auth.user,
+      action: "BATCH_CREATE",
+      entityType: "PLOT",
+      entityId: result.sectionId,
+      summary: `Batch-generated ${result.createdCount} plots in section ${targetSectionCode}`,
+      after: {
+        sectionId: result.sectionId,
+        sectionCode: targetSectionCode,
+        createdCount: result.createdCount,
+      },
     });
 
     return Response.json(result, { status: 201 });
